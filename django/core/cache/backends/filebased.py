@@ -14,6 +14,25 @@ from django.core.files import locks
 from django.core.files.move import file_move_safe
 from django.utils._os import safe_makedirs
 
+if os.name == "nt":
+    from django.core.files import _windows
+
+    # On Windows, a file can't be replaced while it's open, unless every
+    # handle to it allows that.
+    _opener = _windows.shared_opener
+
+    def _replace(src, dst):
+        try:
+            _windows.replace(src, dst)
+        except NotImplementedError:
+            file_move_safe(src, dst, allow_overwrite=True)
+
+else:
+    _opener = None
+
+    def _replace(src, dst):
+        file_move_safe(src, dst, allow_overwrite=True)
+
 
 class FileBasedCache(BaseCache):
     cache_suffix = ".djcache"
@@ -33,7 +52,7 @@ class FileBasedCache(BaseCache):
     def get(self, key, default=None, version=None):
         fname = self._key_to_file(key, version)
         try:
-            with open(fname, "rb") as f:
+            with open(fname, "rb", opener=_opener) as f:
                 if not self._is_expired(f):
                     return pickle.loads(zlib.decompress(f.read()))
         except FileNotFoundError:
@@ -54,7 +73,7 @@ class FileBasedCache(BaseCache):
         try:
             with open(fd, "wb") as f:
                 self._write_content(f, timeout, value)
-            file_move_safe(tmp_path, fname, allow_overwrite=True)
+            _replace(tmp_path, fname)
             renamed = True
         finally:
             if not renamed:
@@ -62,7 +81,7 @@ class FileBasedCache(BaseCache):
 
     def touch(self, key, timeout=DEFAULT_TIMEOUT, version=None):
         try:
-            with open(self._key_to_file(key, version), "r+b") as f:
+            with open(self._key_to_file(key, version), "r+b", opener=_opener) as f:
                 try:
                     locks.lock(f, locks.LOCK_EX)
                     if self._is_expired(f):
@@ -95,7 +114,7 @@ class FileBasedCache(BaseCache):
     def has_key(self, key, version=None):
         fname = self._key_to_file(key, version)
         try:
-            with open(fname, "rb") as f:
+            with open(fname, "rb", opener=_opener) as f:
                 return not self._is_expired(f)
         except FileNotFoundError:
             return False

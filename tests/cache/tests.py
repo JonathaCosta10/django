@@ -25,6 +25,7 @@ from django.core.cache import (
     cache,
     caches,
 )
+from django.core.cache.backends import filebased
 from django.core.cache.backends.base import BaseCache, InvalidCacheBackendError
 from django.core.cache.backends.redis import RedisCacheClient
 from django.core.cache.utils import make_template_fragment_key
@@ -1991,6 +1992,49 @@ class FileBasedCacheTests(BaseCacheTests, TestCase):
         time.sleep(0.05)
         result = cache.touch("expired_touch_key", 60)
         self.assertIs(result, False)
+
+    def test_get_while_key_is_being_set(self):
+        """
+        A key that is being overwritten is always found, with either the old
+        or the new value.
+        """
+        cache.set("key", 0)
+        stop = threading.Event()
+        write_errors = []
+
+        def writer():
+            value = 0
+            while not stop.is_set():
+                value += 1
+                try:
+                    cache.set("key", value)
+                except Exception as e:
+                    write_errors.append(e)
+                    break
+
+        thread = threading.Thread(target=writer)
+        thread.start()
+        try:
+            values = [cache.get("key") for _ in range(2000)]
+        finally:
+            stop.set()
+            thread.join()
+        self.assertEqual(write_errors, [])
+        self.assertNotIn(None, values)
+        self.assertEqual(values, sorted(values))
+
+    def test_set_while_key_is_open(self):
+        cache.set("key", "old")
+        with open(cache._key_to_file("key"), "rb", opener=filebased._opener):
+            cache.set("key", "new")
+            self.assertEqual(cache.get("key"), "new")
+        self.assertEqual(cache.get("key"), "new")
+
+    def test_delete_while_key_is_open(self):
+        cache.set("key", "value")
+        with open(cache._key_to_file("key"), "rb", opener=filebased._opener):
+            self.assertIs(cache.delete("key"), True)
+        self.assertIsNone(cache.get("key"))
 
 
 @unittest.skipUnless(RedisCache_params, "Redis backend not configured")
